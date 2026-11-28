@@ -103,6 +103,18 @@ func printStatus(cmd *cobra.Command, execution *api.ExecutionResponse) {
 		if execution.CallbackStatus != "" {
 			cmd.Printf("%sCB Status:%s   %s\n", colorDim, colorReset, colorizeCallbackStatus(execution.CallbackStatus))
 		}
+		if execution.CallbackAttempts != nil {
+			cmd.Printf("%sCB Attempts:%s %d\n", colorDim, colorReset, *execution.CallbackAttempts)
+		}
+		if execution.NextCallbackAttemptAt != nil {
+			cmd.Printf("%sCB Next:%s     %s\n", colorDim, colorReset, formatTimeWithRelative(execution.NextCallbackAttemptAt))
+		}
+		if execution.CallbackDeliveredAt != nil {
+			cmd.Printf("%sCB Delivered:%s %s\n", colorDim, colorReset, formatTimeWithRelative(execution.CallbackDeliveredAt))
+		}
+		if execution.CallbackLastError != nil && *execution.CallbackLastError != "" {
+			cmd.Printf("%sCB Error:%s    %s%s%s\n", colorDim, colorReset, colorRed, *execution.CallbackLastError, colorReset)
+		}
 	}
 }
 

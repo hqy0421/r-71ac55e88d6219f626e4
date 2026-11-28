@@ -79,6 +79,13 @@ func New(addr string, store handlers.StoreFactory, config *config.Config, metric
 	}
 }
 
+// ReplayPendingCallbacks dispatches callback deliveries that are still pending
+// but whose execution already reached a terminal state (e.g. deliveries carried
+// across an upgrade or a crash). It is safe to call more than once.
+func (s *Server) ReplayPendingCallbacks(ctx context.Context, limit int) (int, error) {
+	return s.webhookDispatcher.Replay(ctx, limit)
+}
+
 // Run starts the HTTP server. It blocks until the context is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	serverErr := make(chan error, 1)

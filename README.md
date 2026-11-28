@@ -38,6 +38,7 @@ jobplane allows teams to define background jobs, enqueue executions, and run the
 - **Multi-Tenant** – Every operation scoped by `tenant_id`, per-tenant rate limiting and concurrency controls
 - **Pluggable Runtimes** – Supports **Kubernetes Jobs**, Docker containers, and local processes (`exec`)
 - **Structured Result Collection** – Jobs write `result.json`; results are persisted as JSONB in the database
+- **Durable Callback Deliveries** – Every callback is tracked as a delivery item (status, attempts, next processing time); terminal deliveries are never re-sent
 - **Scheduled Execution** – Schedule jobs to run at a specific future time (RFC3339)
 - **Priority Queues** – Prioritize critical workloads (Critical, High, Normal, Low)
 - **Dead Letter Queue (DLQ)** – Automatic handling, inspection, and retry of permanently failed jobs
@@ -153,6 +154,19 @@ Results are stored as JSONB and returned via the `GET /executions/{id}` endpoint
 ./bin/jobctl dlq list
 ./bin/jobctl dlq retry <execution-id>
 ```
+
+### Callback Deliveries
+
+When an execution has a callback target, a delivery item is recorded with the
+execution. Each attempt is persisted with its status, attempt count, and the
+next processing time, so a delivery can be resumed after a restart or upgrade.
+`GET /executions/{id}` returns the delivery state alongside the execution:
+`callback_status`, `callback_attempts`, `callback_next_attempt_at`,
+`callback_delivered_at`, and `callback_last_error`.
+
+Deliveries that already reached `DELIVERED` or `FAILED` are terminal and are
+never re-sent. Deliveries that were `PENDING` before an upgrade are resumed once
+their execution has finished.
 
 ## API Endpoints
 

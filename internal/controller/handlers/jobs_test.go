@@ -367,3 +367,81 @@ func TestCreateJob_Metrics(t *testing.T) {
 		t.Error("Expected metric 'jobplane.jobs.created_total' to be incremented to 1")
 	}
 }
+
+func TestRunJob_CreatesCallbackDelivery(t *testing.T) {
+	tenantID := uuid.New()
+	jobID := uuid.New()
+	callbackURL := "https://hooks.example.com/jobs"
+
+	mock := &mockStore{
+		getJobByIDResp: &store.Job{
+			ID:              jobID,
+			TenantID:        tenantID,
+			Name:            "with-callback",
+			Image:           "alpine",
+			CallbackURL:     &callbackURL,
+			CallbackHeaders: json.RawMessage(`{"X-Key":"v"}`),
+		},
+	}
+
+	h := New(mock, HandlerConfig{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /jobs/{id}/run", h.RunJob)
+
+	req := httptest.NewRequest(http.MethodPost, "/jobs/"+jobID.String()+"/run", bytes.NewReader([]byte(`{}`)))
+	ctx := middleware.NewContextWithTenant(req.Context(), &store.Tenant{ID: tenantID, MaxConcurrentExecutions: 100})
+	req = req.WithContext(ctx)
+	rr := httptest.NewRecorder()
+
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got status %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+
+	if mock.capturedDelivery == nil {
+		t.Fatal("expected a callback delivery to be recorded")
+	}
+	if mock.capturedDelivery.CallbackURL != callbackURL {
+		t.Errorf("got callback url %q, want %q", mock.capturedDelivery.CallbackURL, callbackURL)
+	}
+	if mock.capturedDelivery.Status != store.CallbackStatusPending {
+		t.Errorf("got status %q, want %q", mock.capturedDelivery.Status, store.CallbackStatusPending)
+	}
+	if mock.capturedDelivery.NextAttemptAt == nil {
+		t.Error("expected a next attempt time to be scheduled")
+	}
+	if mock.capturedDelivery.TenantID != tenantID {
+		t.Errorf("got tenant %v, want %v", mock.capturedDelivery.TenantID, tenantID)
+	}
+}
+
+func TestRunJob_NoCallbackNoDelivery(t *testing.T) {
+	tenantID := uuid.New()
+	jobID := uuid.New()
+
+	mock := &mockStore{
+		getJobByIDResp: &store.Job{
+			ID:       jobID,
+			TenantID: tenantID,
+			Name:     "no-callback",
+			Image:    "alpine",
+		},
+	}
+
+	h := New(mock, HandlerConfig{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /jobs/{id}/run", h.RunJob)
+
+	req := httptest.NewRequest(http.MethodPost, "/jobs/"+jobID.String()+"/run", bytes.NewReader([]byte(`{}`)))
+	ctx := middleware.NewContextWithTenant(req.Context(), &store.Tenant{ID: tenantID, MaxConcurrentExecutions: 100})
+	req = req.WithContext(ctx)
+	rr := httptest.NewRecorder()
+
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got status %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if mock.capturedDelivery != nil {
+		t.Errorf("expected no callback delivery without a target, got %+v", mock.capturedDelivery)
+	}
+}

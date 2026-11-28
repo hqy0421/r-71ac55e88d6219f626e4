@@ -12,17 +12,27 @@ func (s *Store) GetExecutionByID(ctx context.Context, id uuid.UUID) (*store.Exec
 	query := "SELECT * FROM executions WHERE id = $1"
 
 	var execution store.Execution
+	// JSON columns are nullable; scan into []byte so a SQL NULL is tolerated
+	// and only converted to json.RawMessage when a value is present.
+	var result, callbackHeaders []byte
 
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
 		&execution.ID, &execution.JobID, &execution.TenantID,
 		&execution.Status, &execution.Priority, &execution.Attempt,
 		&execution.ExitCode, &execution.ErrorMessage, &execution.RetriedFrom,
 		&execution.CreatedAt, &execution.ScheduledAt, &execution.StartedAt,
-		&execution.CompletedAt, &execution.Result,
-		&execution.CallbackURL, &execution.CallbackHeaders, &execution.CallbackStatus,
+		&execution.CompletedAt, &result,
+		&execution.CallbackURL, &callbackHeaders, &execution.CallbackStatus,
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(result) > 0 {
+		execution.Result = result
+	}
+	if len(callbackHeaders) > 0 {
+		execution.CallbackHeaders = callbackHeaders
 	}
 
 	return &execution, nil

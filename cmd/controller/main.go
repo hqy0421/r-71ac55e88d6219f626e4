@@ -101,6 +101,20 @@ func main() {
 		}
 	}()
 
+	// Recovery: resume callback deliveries that were left PENDING by an upgrade
+	// or a previous crash. Deliveries whose execution already finished are due
+	// immediately; in-flight executions keep their event-driven trigger.
+	go func() {
+		n, err := srv.ReplayPendingCallbacks(ctx, 100)
+		if err != nil {
+			log.Printf("Callback replay failed: %v", err)
+			return
+		}
+		if n > 0 {
+			log.Printf("Resumed %d pending callback deliveries", n)
+		}
+	}()
+
 	// Graceful Shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)

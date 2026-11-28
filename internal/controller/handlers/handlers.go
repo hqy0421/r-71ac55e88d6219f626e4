@@ -20,6 +20,7 @@ type StoreFactory interface {
 	store.JobStore
 	store.TenantStore
 	store.Queue
+	store.CallbackDeliveryStore
 }
 
 // HandlerConfig holds configuration related to handlers.

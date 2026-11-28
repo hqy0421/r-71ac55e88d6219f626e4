@@ -65,3 +65,23 @@ type JobStore interface {
 	// RetryFromDLQ retries an execution from the DLQ.
 	RetryFromDLQ(ctx context.Context, executionID uuid.UUID) (newExecutionID uuid.UUID, err error)
 }
+
+// CallbackDeliveryStore records callback deliveries and their next processing
+// time. A delivery is keyed by its execution id so delivery state and execution
+// state can always be looked up by the same identity.
+type CallbackDeliveryStore interface {
+	// EnsureCallbackDelivery records a delivery item for an execution.
+	// It is idempotent: calling it again for the same execution is a no-op, so it
+	// may be used by the request path as well as by retries/backfills.
+	// Executions without a callback target must not produce a delivery item.
+	EnsureCallbackDelivery(ctx context.Context, tx DBTransaction, delivery *CallbackDelivery) error
+
+	// GetCallbackDeliveryByExecutionID returns the delivery item for an
+	// execution, or sql.ErrNoRows if none exists.
+	GetCallbackDeliveryByExecutionID(ctx context.Context, executionID uuid.UUID) (*CallbackDelivery, error)
+
+	// RecordCallbackAttempt persists the outcome of one delivery attempt
+	// (including the next processing time) and keeps the execution's
+	// callback_status in sync for backwards compatibility.
+	RecordCallbackAttempt(ctx context.Context, executionID uuid.UUID, attempt CallbackAttempt) error
+}

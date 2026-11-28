@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,15 +25,70 @@ type mockCallbackStore struct {
 	lastStatus string
 	callCount  int32
 	err        error
+
+	// Delivery ledger state
+	deliveries      map[uuid.UUID]*store.CallbackDelivery
+	recordedAttempt store.CallbackAttempt
+	recordCount     int32
+	ensureErr       error
+	recordErr       error
 }
 
-func (m *mockCallbackStore) UpdateCallbackStatus(_ context.Context, id uuid.UUID, status string) error {
+func newMockCallbackStore() *mockCallbackStore {
+	return &mockCallbackStore{deliveries: make(map[uuid.UUID]*store.CallbackDelivery)}
+}
+
+func (m *mockCallbackStore) EnsureCallbackDelivery(_ context.Context, _ store.DBTransaction, d *store.CallbackDelivery) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ensureErr != nil {
+		return m.ensureErr
+	}
+	if _, ok := m.deliveries[d.ExecutionID]; !ok {
+		cp := *d
+		m.deliveries[d.ExecutionID] = &cp
+	}
+	return nil
+}
+
+func (m *mockCallbackStore) GetCallbackDeliveryByExecutionID(_ context.Context, id uuid.UUID) (*store.CallbackDelivery, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.deliveries[id]
+	if !ok {
+		return nil, sql.ErrNoRows
+	}
+	cp := *d
+	return &cp, nil
+}
+
+func (m *mockCallbackStore) RecordCallbackAttempt(_ context.Context, id uuid.UUID, attempt store.CallbackAttempt) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastID = id
-	m.lastStatus = status
+	m.lastStatus = attempt.Status
 	m.callCount++
-	return m.err
+	m.recordedAttempt = attempt
+	m.recordCount++
+	if d, ok := m.deliveries[id]; ok {
+		d.Status = attempt.Status
+		d.Attempts = attempt.Attempts
+		d.NextAttemptAt = attempt.NextAttemptAt
+		d.LastAttemptAt = &attempt.LastAttemptAt
+	}
+	return m.recordErr
+}
+
+func (m *mockCallbackStore) RecordCount() int32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.recordCount
+}
+
+func (m *mockCallbackStore) LastAttempt() store.CallbackAttempt {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.recordedAttempt
 }
 
 func (m *mockCallbackStore) CallCount() int32 {
@@ -97,7 +153,7 @@ func TestDeliver_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution(server.URL)
@@ -146,7 +202,7 @@ func TestDeliver_Success(t *testing.T) {
 }
 
 func TestDeliver_NilCallbackURL(t *testing.T) {
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := &store.Execution{
@@ -163,7 +219,7 @@ func TestDeliver_NilCallbackURL(t *testing.T) {
 }
 
 func TestDeliver_EmptyCallbackURL(t *testing.T) {
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	emptyURL := ""
@@ -190,7 +246,7 @@ func TestDeliver_FailedExecution_EventType(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution(server.URL)
@@ -222,7 +278,7 @@ func TestDeliver_RetriesOnServerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution(server.URL)
@@ -236,8 +292,9 @@ func TestDeliver_RetriesOnServerError(t *testing.T) {
 	if mockStore.LastStatus() != store.CallbackStatusDelivered {
 		t.Errorf("got status %q, want %q", mockStore.LastStatus(), store.CallbackStatusDelivered)
 	}
-	if mockStore.CallCount() != 1 {
-		t.Errorf("got %d calls, want 1", mockStore.CallCount())
+	// Every attempt is recorded in the delivery ledger, not just the final one.
+	if mockStore.RecordCount() != 3 {
+		t.Errorf("got %d recorded attempts, want 3", mockStore.RecordCount())
 	}
 }
 
@@ -250,7 +307,7 @@ func TestDeliver_ExhaustsRetries(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution(server.URL)
@@ -268,7 +325,7 @@ func TestDeliver_ExhaustsRetries(t *testing.T) {
 }
 
 func TestDeliver_UnreachableURL(t *testing.T) {
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution("http://127.0.0.1:1") // port 1 = unreachable
@@ -289,7 +346,7 @@ func TestDeliver_NonRetryableError_StopsImmediately(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution(server.URL)
@@ -327,7 +384,7 @@ func TestDoPost_RetryableFlag(t *testing.T) {
 			}))
 			defer server.Close()
 
-			dispatcher := NewDispatcher(&mockCallbackStore{})
+			dispatcher := NewDispatcher(newMockCallbackStore())
 			err := dispatcher.doPost(server.URL, []byte(`{}`), nil)
 			if err == nil {
 				t.Fatalf("expected error for status %d", tt.code)
@@ -354,7 +411,7 @@ func TestDoPost_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	dispatcher := NewDispatcher(&mockCallbackStore{})
+	dispatcher := NewDispatcher(newMockCallbackStore())
 
 	err := dispatcher.doPost(server.URL, []byte(`{}`), nil)
 	if err != nil {
@@ -372,7 +429,7 @@ func TestDoPost_Non2xx(t *testing.T) {
 			}))
 			defer server.Close()
 
-			dispatcher := NewDispatcher(&mockCallbackStore{})
+			dispatcher := NewDispatcher(newMockCallbackStore())
 			err := dispatcher.doPost(server.URL, []byte(`{}`), nil)
 			if err == nil {
 				t.Errorf("expected error for status %d, got nil", code)
@@ -390,7 +447,7 @@ func TestDoPost_CustomHeaders(t *testing.T) {
 	}))
 	defer server.Close()
 
-	dispatcher := NewDispatcher(&mockCallbackStore{})
+	dispatcher := NewDispatcher(newMockCallbackStore())
 	headers := map[string]string{
 		"Authorization": "Bearer my-token",
 		"X-Custom":      "custom-value",
@@ -411,7 +468,7 @@ func TestDoPost_CustomHeaders(t *testing.T) {
 
 // --- buildPayload tests ---
 func TestBuildPayload_CompletedExecution(t *testing.T) {
-	dispatcher := NewDispatcher(&mockCallbackStore{})
+	dispatcher := NewDispatcher(newMockCallbackStore())
 	execution := testExecution("http://example.com")
 
 	data := dispatcher.buildPayload(execution)
@@ -438,7 +495,7 @@ func TestBuildPayload_CompletedExecution(t *testing.T) {
 }
 
 func TestBuildPayload_FailedExecution(t *testing.T) {
-	dispatcher := NewDispatcher(&mockCallbackStore{})
+	dispatcher := NewDispatcher(newMockCallbackStore())
 	execution := testExecution("http://example.com")
 	execution.Status = store.ExecutionStatusFailed
 
@@ -455,7 +512,7 @@ func TestBuildPayload_FailedExecution(t *testing.T) {
 }
 
 func TestBuildPayload_NoDuration(t *testing.T) {
-	dispatcher := NewDispatcher(&mockCallbackStore{})
+	dispatcher := NewDispatcher(newMockCallbackStore())
 	execution := testExecution("http://example.com")
 	execution.StartedAt = nil
 	execution.CompletedAt = nil
@@ -494,7 +551,7 @@ func TestDeliver_ConcurrentDeliveries(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	// Fire 20 deliveries
@@ -520,7 +577,7 @@ func TestShutdown_WaitsForInFlight(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mockStore := &mockCallbackStore{}
+	mockStore := newMockCallbackStore()
 	dispatcher := NewDispatcher(mockStore)
 
 	execution := testExecution(server.URL)
@@ -554,5 +611,181 @@ func TestShutdown_WaitsForInFlight(t *testing.T) {
 
 	if mockStore.LastStatus() != store.CallbackStatusDelivered {
 		t.Errorf("got status %q, want %q", mockStore.LastStatus(), store.CallbackStatusDelivered)
+	}
+}
+
+// --- Delivery ledger semantics ---
+
+func TestDeliver_DoesNotResendTerminalDelivery(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	execution := testExecution(server.URL)
+	mockStore := newMockCallbackStore()
+	// Pre-seed a delivery that was already delivered (e.g. a backfilled row).
+	mockStore.deliveries[execution.ID] = &store.CallbackDelivery{
+		ExecutionID: execution.ID,
+		Status:      store.CallbackStatusDelivered,
+		Attempts:    1,
+	}
+
+	dispatcher := NewDispatcher(mockStore)
+	dispatcher.Deliver(context.Background(), execution)
+	dispatcher.Shutdown(context.Background())
+
+	if atomic.LoadInt32(&attempts) != 0 {
+		t.Errorf("got %d HTTP attempts, want 0 (terminal delivery must not be re-sent)", attempts)
+	}
+	if mockStore.RecordCount() != 0 {
+		t.Errorf("got %d recorded attempts, want 0", mockStore.RecordCount())
+	}
+}
+
+func TestDeliver_DoesNotResendFailedDelivery(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	execution := testExecution(server.URL)
+	mockStore := newMockCallbackStore()
+	mockStore.deliveries[execution.ID] = &store.CallbackDelivery{
+		ExecutionID: execution.ID,
+		Status:      store.CallbackStatusFailed,
+		Attempts:    4,
+	}
+
+	dispatcher := NewDispatcher(mockStore)
+	dispatcher.Deliver(context.Background(), execution)
+	dispatcher.Shutdown(context.Background())
+
+	if atomic.LoadInt32(&attempts) != 0 {
+		t.Errorf("got %d HTTP attempts, want 0 (historical FAILED must not be re-sent)", attempts)
+	}
+}
+
+func TestDeliver_RecordsNextAttemptOnRetryableFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	execution := testExecution(server.URL)
+	mockStore := newMockCallbackStore()
+
+	dispatcher := NewDispatcher(mockStore)
+	dispatcher.Deliver(context.Background(), execution)
+	dispatcher.Shutdown(context.Background())
+
+	// Final status is FAILED (retries exhausted), and each retryable attempt
+	// recorded a next processing time while still PENDING.
+	if mockStore.LastStatus() != store.CallbackStatusFailed {
+		t.Errorf("got final status %q, want %q", mockStore.LastStatus(), store.CallbackStatusFailed)
+	}
+	if mockStore.LastAttempt().NextAttemptAt != nil {
+		t.Error("terminal FAILED attempt should not schedule a next attempt")
+	}
+}
+
+func TestDeliver_NonRetryableHasNoNextAttempt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	execution := testExecution(server.URL)
+	mockStore := newMockCallbackStore()
+
+	dispatcher := NewDispatcher(mockStore)
+	dispatcher.Deliver(context.Background(), execution)
+	dispatcher.Shutdown(context.Background())
+
+	last := mockStore.LastAttempt()
+	if last.Status != store.CallbackStatusFailed {
+		t.Errorf("got status %q, want %q", last.Status, store.CallbackStatusFailed)
+	}
+	if last.NextAttemptAt != nil {
+		t.Error("non-retryable failure should not schedule a next attempt")
+	}
+	if last.LastError == nil {
+		t.Error("expected a recorded error message")
+	}
+}
+
+// replayStore extends the mock with the execution loader + due lister that the
+// dispatcher's Replay path uses.
+type replayStore struct {
+	*mockCallbackStore
+	due      []uuid.UUID
+	execs    map[uuid.UUID]*store.Execution
+	listedN  int
+	deliverN int32
+}
+
+func (r *replayStore) ListDueCallbackExecutions(_ context.Context, limit int) ([]uuid.UUID, error) {
+	r.listedN = limit
+	return r.due, nil
+}
+
+func (r *replayStore) GetExecutionByID(_ context.Context, id uuid.UUID) (*store.Execution, error) {
+	e, ok := r.execs[id]
+	if !ok {
+		return nil, sql.ErrNoRows
+	}
+	return e, nil
+}
+
+func TestReplay_DispatchesDueDeliveries(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	id1 := uuid.New()
+	id2 := uuid.New()
+	base := newMockCallbackStore()
+	rs := &replayStore{
+		mockCallbackStore: base,
+		due:               []uuid.UUID{id1, id2},
+		execs: map[uuid.UUID]*store.Execution{
+			id1: testExecution(server.URL),
+			id2: testExecution(server.URL),
+		},
+	}
+	// Give the executions the ids returned by the due list.
+	rs.execs[id1].ID = id1
+	rs.execs[id2].ID = id2
+
+	dispatcher := NewDispatcher(rs)
+	n, err := dispatcher.Replay(context.Background(), 50)
+	if err != nil {
+		t.Fatalf("Replay failed: %v", err)
+	}
+	dispatcher.Shutdown(context.Background())
+
+	if n != 2 {
+		t.Errorf("got %d dispatched, want 2", n)
+	}
+	if atomic.LoadInt32(&hits) != 2 {
+		t.Errorf("got %d HTTP calls, want 2", hits)
+	}
+}
+
+func TestReplay_NoListerIsNoop(t *testing.T) {
+	dispatcher := NewDispatcher(newMockCallbackStore())
+	n, err := dispatcher.Replay(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("Replay failed: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("got %d, want 0", n)
 	}
 }

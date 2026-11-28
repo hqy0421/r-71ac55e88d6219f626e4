@@ -89,6 +89,13 @@ type ExecutionResponse struct {
 	Result         json.RawMessage `json:"result,omitempty"`
 	CallbackURL    *string         `json:"callback_url,omitempty"`
 	CallbackStatus string          `json:"callback_status,omitempty"`
+
+	// Callback delivery ledger.
+	// These fields describe the delivery item keyed by the same execution id.
+	CallbackAttempts      *int       `json:"callback_attempts,omitempty"`
+	NextCallbackAttemptAt *time.Time `json:"callback_next_attempt_at,omitempty"`
+	CallbackDeliveredAt   *time.Time `json:"callback_delivered_at,omitempty"`
+	CallbackLastError     *string    `json:"callback_last_error,omitempty"`
 }
 
 // ExecutionResultRequest represents the result of an execution

@@ -55,6 +55,17 @@ func (h *Handlers) GetExecution(w http.ResponseWriter, r *http.Request) {
 		executionResponse.CallbackStatus = *execution.CallbackStatus
 	}
 
+	// Attach delivery ledger details, looked up by the same execution id.
+	if delivery, err := h.store.GetCallbackDeliveryByExecutionID(ctx, executionID); err == nil && delivery != nil {
+		attempts := delivery.Attempts
+		executionResponse.CallbackAttempts = &attempts
+		executionResponse.NextCallbackAttemptAt = delivery.NextAttemptAt
+		executionResponse.CallbackDeliveredAt = delivery.DeliveredAt
+		executionResponse.CallbackLastError = delivery.LastError
+		// The ledger is authoritative once it exists.
+		executionResponse.CallbackStatus = delivery.Status
+	}
+
 	h.respondJson(w, http.StatusOK, executionResponse)
 }
 

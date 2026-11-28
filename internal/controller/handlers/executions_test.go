@@ -653,3 +653,107 @@ func TestTriggerWebhook(t *testing.T) {
 		})
 	}
 }
+
+func TestGetExecution_IncludesCallbackDelivery(t *testing.T) {
+	tenantID := uuid.New()
+	executionID := uuid.New()
+	next := time.Now().UTC().Add(30 * time.Second)
+	deliveredAt := time.Now().UTC().Add(-time.Minute)
+	lastErr := "timeout"
+
+	callbackURL := "https://hooks.example.com/jobs"
+	legacyStatus := store.CallbackStatusPending
+	mock := &mockStore{
+		getExecutionResp: &store.Execution{
+			ID:             executionID,
+			TenantID:       tenantID,
+			Status:         store.ExecutionStatusCompleted,
+			CallbackURL:    &callbackURL,
+			CallbackStatus: &legacyStatus,
+		},
+		callbackDeliveryResp: &store.CallbackDelivery{
+			ExecutionID:   executionID,
+			Status:        store.CallbackStatusFailed,
+			Attempts:      3,
+			NextAttemptAt: nil,
+			DeliveredAt:   &deliveredAt,
+			LastError:     &lastErr,
+		},
+	}
+
+	h := New(mock, HandlerConfig{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /executions/{id}", h.GetExecution)
+
+	req := httptest.NewRequest(http.MethodGet, "/executions/"+executionID.String(), nil)
+	ctx := middleware.NewContextWithTenant(req.Context(), &store.Tenant{ID: tenantID})
+	req = req.WithContext(ctx)
+	rr := httptest.NewRecorder()
+
+	mux.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got status %d, want 200", rr.Code)
+	}
+
+	var resp api.ExecutionResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+
+	// The delivery ledger is authoritative when present.
+	if resp.CallbackStatus != store.CallbackStatusFailed {
+		t.Errorf("got callback status %q, want %q", resp.CallbackStatus, store.CallbackStatusFailed)
+	}
+	if resp.CallbackAttempts == nil || *resp.CallbackAttempts != 3 {
+		t.Errorf("got callback attempts %v, want 3", resp.CallbackAttempts)
+	}
+	if resp.CallbackDeliveredAt == nil {
+		t.Error("expected callback delivered_at to be set")
+	}
+	if resp.CallbackLastError == nil || *resp.CallbackLastError != lastErr {
+		t.Errorf("got callback last error %v, want %q", resp.CallbackLastError, lastErr)
+	}
+	_ = next
+}
+
+func TestGetExecution_NoDeliveryStaysBackwardCompatible(t *testing.T) {
+	tenantID := uuid.New()
+	executionID := uuid.New()
+	callbackURL := "https://hooks.example.com/jobs"
+	legacyStatus := store.CallbackStatusPending
+
+	mock := &mockStore{
+		getExecutionResp: &store.Execution{
+			ID:             executionID,
+			TenantID:       tenantID,
+			Status:         store.ExecutionStatusRunning,
+			CallbackURL:    &callbackURL,
+			CallbackStatus: &legacyStatus,
+		},
+		// No delivery item exists (e.g. legacy row); query returns nil, nil.
+		callbackDeliveryResp: nil,
+	}
+
+	h := New(mock, HandlerConfig{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /executions/{id}", h.GetExecution)
+
+	req := httptest.NewRequest(http.MethodGet, "/executions/"+executionID.String(), nil)
+	ctx := middleware.NewContextWithTenant(req.Context(), &store.Tenant{ID: tenantID})
+	req = req.WithContext(ctx)
+	rr := httptest.NewRecorder()
+
+	mux.ServeHTTP(rr, req)
+
+	var resp api.ExecutionResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if resp.CallbackStatus != store.CallbackStatusPending {
+		t.Errorf("got callback status %q, want legacy %q", resp.CallbackStatus, store.CallbackStatusPending)
+	}
+	if resp.CallbackAttempts != nil {
+		t.Errorf("expected no delivery attempts, got %v", resp.CallbackAttempts)
+	}
+}

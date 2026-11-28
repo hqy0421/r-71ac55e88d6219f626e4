@@ -76,9 +76,16 @@ type mockStore struct {
 	capturedLimit        int
 	capturedVisibleAfter time.Time
 	capturedPriority     int
+	capturedDelivery     *store.CallbackDelivery
 
 	dequeueBatchResp []store.QueueItem
 	dequeueBatchErr  error
+
+	// Callback delivery hooks
+	ensureCallbackDeliveryErr error
+	callbackDeliveryResp      *store.CallbackDelivery
+	getCallbackDeliveryErr    error
+	recordCallbackAttemptErr  error
 }
 
 func (m *mockStore) BeginTx(ctx context.Context) (store.Tx, error) {
@@ -184,4 +191,17 @@ func (m *mockStore) ListDLQ(ctx context.Context, tenantID uuid.UUID, limit, offs
 
 func (m *mockStore) RetryFromDLQ(ctx context.Context, executionID uuid.UUID) (uuid.UUID, error) {
 	return retryFromDLQResp, retryFromDLQErr
+}
+
+func (m *mockStore) EnsureCallbackDelivery(ctx context.Context, tx store.DBTransaction, delivery *store.CallbackDelivery) error {
+	m.capturedDelivery = delivery
+	return m.ensureCallbackDeliveryErr
+}
+
+func (m *mockStore) GetCallbackDeliveryByExecutionID(ctx context.Context, executionID uuid.UUID) (*store.CallbackDelivery, error) {
+	return m.callbackDeliveryResp, m.getCallbackDeliveryErr
+}
+
+func (m *mockStore) RecordCallbackAttempt(ctx context.Context, executionID uuid.UUID, attempt store.CallbackAttempt) error {
+	return m.recordCallbackAttemptErr
 }

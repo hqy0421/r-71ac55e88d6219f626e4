@@ -94,3 +94,36 @@ const (
 	CallbackStatusDelivered = "DELIVERED"
 	CallbackStatusFailed    = "FAILED"
 )
+
+// CallbackDelivery is the durable record of a single callback delivery item.
+// A delivery is keyed one-to-one by ExecutionID, so callers can always look up
+// the delivery state (and its next processing time) by the same identity they
+// use to look up the execution.
+type CallbackDelivery struct {
+	ID              int64
+	ExecutionID     uuid.UUID
+	TenantID        uuid.UUID
+	CallbackURL     string
+	CallbackHeaders json.RawMessage
+	Status          string
+	Attempts        int
+	// NextAttemptAt is when a PENDING delivery should next be processed.
+	// It is NULL once the delivery reaches a terminal state.
+	NextAttemptAt *time.Time
+	LastAttemptAt *time.Time
+	DeliveredAt   *time.Time
+	LastError     *string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// CallbackAttempt describes the outcome of one delivery attempt (or the
+// scheduling of the next one) and is persisted to callback_deliveries.
+type CallbackAttempt struct {
+	Status        string
+	Attempts      int
+	NextAttemptAt *time.Time
+	LastAttemptAt time.Time
+	DeliveredAt   *time.Time
+	LastError     *string
+}

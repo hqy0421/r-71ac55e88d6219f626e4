@@ -206,6 +206,25 @@ func (h *Handlers) RunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Record the callback delivery item (if the execution has a target) in the
+	// same transaction as the execution, so the two can never diverge. The
+	// delivery is keyed by execution id and is idempotent.
+	if callbackURL != nil && *callbackURL != "" {
+		nextAttempt := scheduledAt
+		if err := h.store.EnsureCallbackDelivery(ctx, tx, &store.CallbackDelivery{
+			ExecutionID:     execution.ID,
+			TenantID:        execution.TenantID,
+			CallbackURL:     *callbackURL,
+			CallbackHeaders: callbackHeaders,
+			Status:          store.CallbackStatusPending,
+			NextAttemptAt:   &nextAttempt,
+			CreatedAt:       createdAt,
+		}); err != nil {
+			h.httpError(w, "Failed to record callback delivery", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	// Extract the trace context from the incoming request
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
